@@ -1,9 +1,9 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use std::path::PathBuf;
 
+use crate::almacen;
 use crate::config;
-use crate::git_local as git;
-use crate::models::{EstadoSincronizacion, Etiqueta, MetodoPush, NuevaTarea, Proyecto, Tarea};
+use crate::models::{EstadoGuardado, Etiqueta, NuevaTarea, Proyecto, Tarea};
 
 pub const COLORES_ETIQUETA: [&str; 6] = [
     "#e24b4a", // rojo
@@ -25,9 +25,9 @@ pub enum Modo {
     FormularioNuevoProyecto(FormularioProyecto),
     FormularioNuevaTarea(FormularioTarea),
     FormularioNuevaEtiqueta(FormularioEtiqueta),
-    // Popup para escribir el mensaje de commit y elegir SSH/HTTPS antes de
-    // sincronizar con git.
-    FormularioSincronizar(FormularioSincronizar),
+    // Confirmación simple antes de escribir los cambios pendientes en
+    // disco (sin nada de git de por medio).
+    ConfirmarGuardado,
     // Marcar/desmarcar las etiquetas de la tarea resaltada.
     AsignarEtiquetas(SeleccionEtiquetas),
     // Elegir una etiqueta (o "todas") para filtrar el tablero. El valor es
@@ -59,7 +59,7 @@ pub enum CampoProyecto {
 pub struct FormularioProyecto {
     pub nombre: String,
     pub descripcion: String,
-    /// Carpeta local donde está (o se creará) el repo git de este proyecto.
+    /// Carpeta local donde está (o se creará) este proyecto.
     pub ruta: String,
     pub campo_activo: CampoProyecto,
 }
@@ -165,14 +165,6 @@ impl FormularioEtiqueta {
     }
 }
 
-// ---------- Formulario: sincronizar (commit + push) ----------
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct FormularioSincronizar {
-    pub mensaje: String,
-    pub metodo: MetodoPush,
-}
-
 // ============================================================
 //  COLUMNAS DEL TABLERO
 // ============================================================
@@ -268,20 +260,17 @@ impl App {
             self.etiquetas = Vec::new();
             return;
         };
-        let ruta_repo = PathBuf::from(&proyecto.id);
-        match git::listar_etiquetas(&ruta_repo) {
+        let ruta_proyecto = PathBuf::from(&proyecto.id);
+        match almacen::listar_etiquetas(&ruta_proyecto) {
             Ok(etiquetas) => self.etiquetas = etiquetas,
             Err(e) => self.mensaje_error = Some(format!("Error al cargar etiquetas: {e}")),
         }
     }
 
     fn abrir_proyecto(&mut self, proyecto: Proyecto) {
-        let ruta_repo = PathBuf::from(&proyecto.id);
-        if !ruta_repo.exists() || !git::es_repositorio_git(&ruta_repo) {
-            self.mensaje_error = Some(format!(
-                "La carpeta '{}' no existe o no es un repositorio git.",
-                proyecto.id
-            ));
+        let ruta_proyecto = PathBuf::from(&proyecto.id);
+        if !ruta_proyecto.exists() {
+            self.mensaje_error = Some(format!("La carpeta '{}' no existe.", proyecto.id));
             return;
         }
         self.proyecto_actual = Some(proyecto);
@@ -297,8 +286,8 @@ impl App {
         let Some(proyecto) = &self.proyecto_actual else {
             return;
         };
-        let ruta_repo = PathBuf::from(&proyecto.id);
-        match git::listar_tareas(&ruta_repo) {
+        let ruta_proyecto = PathBuf::from(&proyecto.id);
+        match almacen::listar_tareas(&ruta_proyecto) {
             Ok(tareas) => {
                 self.tareas = tareas;
                 self.mensaje_error = None;
@@ -318,7 +307,7 @@ impl App {
             .iter()
             .filter(|t| {
                 t.estado == columna.como_estado_bd()
-                    && t.sincronizacion != EstadoSincronizacion::PendienteEliminar
+                    && t.sincronizacion != EstadoGuardado::PendienteEliminar
             })
             .filter(|t| match &self.filtro_etiqueta {
                 Some(id) => t.etiquetas.iter().any(|n| n == id),
@@ -337,101 +326,51 @@ impl App {
     }
 
     // ========================================================
-    //  CAMBIOS PENDIENTES / SINCRONIZACIÓN
+    //  CAMBIOS PENDIENTES / GUARDADO
     // ========================================================
     //
     // Las acciones que modifican tareas o etiquetas (crear, mover, borrar,
-    // asignar etiquetas, crear etiqueta) NO tocan el repositorio git en el
-    // momento: solo actualizan el estado local en memoria y marcan el
-    // elemento como pendiente. La sincronización real (escribir los .md /
-    // etiquetas.yaml en disco y hacer `git commit` + `git push`) ocurre
-    // cuando el usuario pulsa Enter en el tablero y confirma el mensaje de
-    // commit, mediante `sincronizar_cambios`.
+    // asignar etiquetas, crear etiqueta) NO tocan el disco en el momento:
+    // solo actualizan el estado local en memoria y marcan el elemento como
+    // pendiente. La escritura real (los .md / etiquetas.yaml) ocurre cuando
+    // el usuario pulsa Enter en el tablero y confirma, mediante
+    // `guardar_cambios`.
 
     pub fn hay_cambios_pendientes(&self) -> bool {
         self.tareas
             .iter()
-            .any(|t| t.sincronizacion != EstadoSincronizacion::Sincronizada)
+            .any(|t| t.sincronizacion != EstadoGuardado::Guardada)
             || self
                 .etiquetas
                 .iter()
-                .any(|e| e.sincronizacion != EstadoSincronizacion::Sincronizada)
+                .any(|e| e.sincronizacion != EstadoGuardado::Guardada)
     }
 
     pub fn contar_cambios_pendientes(&self) -> usize {
         let tareas = self
             .tareas
             .iter()
-            .filter(|t| t.sincronizacion != EstadoSincronizacion::Sincronizada)
+            .filter(|t| t.sincronizacion != EstadoGuardado::Guardada)
             .count();
         let etiquetas = self
             .etiquetas
             .iter()
-            .filter(|e| e.sincronizacion != EstadoSincronizacion::Sincronizada)
+            .filter(|e| e.sincronizacion != EstadoGuardado::Guardada)
             .count();
         tareas + etiquetas
     }
 
-    /// Mensaje que aparece ya escrito en el popup de sincronización, para
-    /// que con un solo Enter se pueda confirmar sin escribir nada si no se
-    /// quiere personalizar. Si solo hay un cambio pendiente, sugiere algo
-    /// específico (p. ej. "crear tarea: login"); si hay varios, un resumen.
-    pub fn mensaje_commit_sugerido(&self) -> String {
-        let pendientes: Vec<&Tarea> = self
-            .tareas
-            .iter()
-            .filter(|t| t.sincronizacion != EstadoSincronizacion::Sincronizada)
-            .collect();
-        let etiquetas_pendientes = self
-            .etiquetas
-            .iter()
-            .filter(|e| e.sincronizacion != EstadoSincronizacion::Sincronizada)
-            .count();
-
-        if pendientes.len() == 1 && etiquetas_pendientes == 0 {
-            let tarea = pendientes[0];
-            let verbo = match tarea.sincronizacion {
-                EstadoSincronizacion::PendienteCrear => "crear",
-                EstadoSincronizacion::PendienteEliminar => "eliminar",
-                _ => "actualizar",
-            };
-            return format!("{verbo} tarea: {}", tarea.titulo);
-        }
-
-        let total = pendientes.len() + etiquetas_pendientes;
-        format!("rustask: sincronizar {total} cambio(s)")
-    }
-
-    /// Método (SSH/HTTPS) con el que se preselecciona el popup de
-    /// sincronizar: el que el usuario eligió la última vez para este
-    /// proyecto, o si nunca ha elegido, el que ya tenga configurado el
-    /// remoto `origin` del repositorio.
-    fn metodo_push_inicial(&self) -> MetodoPush {
-        let Some(proyecto) = &self.proyecto_actual else {
-            return MetodoPush::default();
-        };
-        proyecto
-            .metodo_push
-            .unwrap_or_else(|| git::detectar_metodo_remoto(&PathBuf::from(&proyecto.id)))
-    }
-
-    /// Escribe en disco todos los cambios pendientes (tareas y etiquetas) y
-    /// después hace `git add -A && git commit -m mensaje && git push` en la
-    /// carpeta del proyecto. Este es el único momento en el que se toca
-    /// GitHub (a través del `git push`).
-    pub fn sincronizar_cambios(&mut self, mensaje_commit: &str, metodo: MetodoPush) {
+    /// Escribe en disco todos los cambios pendientes (tareas y etiquetas),
+    /// como archivos de texto normales. No toca git ni ningún remoto: lo
+    /// que el usuario haga después con esos archivos es cosa suya.
+    pub fn guardar_cambios(&mut self) {
         let Some(proyecto) = self.proyecto_actual.clone() else {
             return;
         };
         if !self.hay_cambios_pendientes() {
             return;
         }
-        let mensaje_commit = if mensaje_commit.trim().is_empty() {
-            self.mensaje_commit_sugerido()
-        } else {
-            mensaje_commit.trim().to_string()
-        };
-        let ruta_repo = PathBuf::from(&proyecto.id);
+        let ruta_proyecto = PathBuf::from(&proyecto.id);
 
         self.cargando = true;
         let mut errores: Vec<String> = Vec::new();
@@ -440,12 +379,12 @@ impl App {
         let hay_etiquetas_pendientes = self
             .etiquetas
             .iter()
-            .any(|e| e.sincronizacion != EstadoSincronizacion::Sincronizada);
+            .any(|e| e.sincronizacion != EstadoGuardado::Guardada);
         if hay_etiquetas_pendientes {
-            match git::escribir_etiquetas(&ruta_repo, &self.etiquetas) {
+            match almacen::escribir_etiquetas(&ruta_proyecto, &self.etiquetas) {
                 Ok(_) => {
                     for etiqueta in self.etiquetas.iter_mut() {
-                        etiqueta.sincronizacion = EstadoSincronizacion::Sincronizada;
+                        etiqueta.sincronizacion = EstadoGuardado::Guardada;
                     }
                 }
                 Err(e) => errores.push(format!("etiquetas: {e}")),
@@ -456,11 +395,11 @@ impl App {
         let tareas_a_eliminar: Vec<Tarea> = self
             .tareas
             .iter()
-            .filter(|t| t.sincronizacion == EstadoSincronizacion::PendienteEliminar)
+            .filter(|t| t.sincronizacion == EstadoGuardado::PendienteEliminar)
             .cloned()
             .collect();
         for tarea in tareas_a_eliminar {
-            match git::borrar_tarea(&ruta_repo, &tarea.id) {
+            match almacen::borrar_tarea(&ruta_proyecto, &tarea.id) {
                 Ok(_) => self.tareas.retain(|t| t.id != tarea.id),
                 Err(e) => errores.push(format!("eliminar «{}»: {e}", tarea.titulo)),
             }
@@ -474,7 +413,7 @@ impl App {
             .filter(|t| {
                 matches!(
                     t.sincronizacion,
-                    EstadoSincronizacion::PendienteCrear | EstadoSincronizacion::PendienteActualizar
+                    EstadoGuardado::PendienteCrear | EstadoGuardado::PendienteActualizar
                 )
             })
             .cloned()
@@ -488,59 +427,24 @@ impl App {
                 fecha_limite: tarea.fecha_limite,
                 etiquetas: tarea.etiquetas.clone(),
             };
-            match git::escribir_tarea(&ruta_repo, &tarea.id, &datos) {
+            match almacen::escribir_tarea(&ruta_proyecto, &tarea.id, &datos) {
                 Ok(_) => {
                     if let Some(t) = self.tareas.iter_mut().find(|t| t.id == tarea.id) {
-                        t.sincronizacion = EstadoSincronizacion::Sincronizada;
+                        t.sincronizacion = EstadoGuardado::Guardada;
                     }
                 }
                 Err(e) => errores.push(format!("escribir «{}»: {e}", tarea.titulo)),
             }
         }
 
-        // 4) Si todo se escribió bien, hacemos el commit y el push.
-        if errores.is_empty() {
-            match git::confirmar_y_subir(&ruta_repo, &mensaje_commit, metodo) {
-                Ok(resumen) => {
-                    if resumen.push_ok {
-                        // Recordamos el método que ha funcionado para no
-                        // tener que volver a elegirlo la próxima vez.
-                        if self.proyecto_actual.as_ref().map(|p| p.metodo_push) != Some(Some(metodo))
-                        {
-                            let _ = config::actualizar_metodo_push(&proyecto.id, metodo);
-                            if let Some(p) = self.proyecto_actual.as_mut() {
-                                p.metodo_push = Some(metodo);
-                            }
-                        }
-                    }
-                    self.mensaje_error = if resumen.push_ok {
-                        None
-                    } else if resumen.hubo_commit {
-                        Some(format!(
-                            "Se hizo el commit en local, pero `git push` falló: {}. Vuelve a pulsar Enter más tarde o haz `git push` a mano.",
-                            resumen.error_push.unwrap_or_default()
-                        ))
-                    } else {
-                        // No había nada nuevo que comitear (p. ej. un commit
-                        // anterior ya se hizo pero el push había fallado);
-                        // aun así reintentamos el push, y sigue sin ir.
-                        Some(format!(
-                            "No había cambios nuevos que comitear, pero `git push` sigue fallando: {}.",
-                            resumen.error_push.unwrap_or_default()
-                        ))
-                    };
-                }
-                Err(e) => {
-                    self.mensaje_error =
-                        Some(format!("Los archivos se guardaron, pero `git commit` falló: {e}"));
-                }
-            }
+        self.mensaje_error = if errores.is_empty() {
+            None
         } else {
-            self.mensaje_error = Some(format!(
+            Some(format!(
                 "Hubo errores al escribir algunos cambios: {}",
                 errores.join("; ")
-            ));
-        }
+            ))
+        };
 
         self.cargando = false;
     }
@@ -567,7 +471,7 @@ impl App {
             Modo::FormularioNuevoProyecto(form) => self.tecla_formulario_proyecto(tecla, form),
             Modo::FormularioNuevaTarea(form) => self.tecla_formulario_tarea(tecla, form),
             Modo::FormularioNuevaEtiqueta(form) => self.tecla_formulario_etiqueta(tecla, form),
-            Modo::FormularioSincronizar(form) => self.tecla_formulario_sincronizar(tecla, form),
+            Modo::ConfirmarGuardado => self.tecla_confirmar_guardado(tecla),
             Modo::AsignarEtiquetas(sel) => self.tecla_asignar_etiquetas(tecla, sel),
             Modo::FiltrarEtiquetas(cursor) => self.tecla_filtrar_etiquetas(tecla, cursor),
             Modo::Confirmacion(accion) => self.tecla_confirmacion(tecla, accion),
@@ -611,7 +515,7 @@ impl App {
             KeyCode::Char('q') => {
                 if self.hay_cambios_pendientes() && self.mensaje_error.is_none() {
                     self.mensaje_error = Some(
-                        "Tienes cambios sin sincronizar. Pulsa Enter para guardarlos (commit + push), o vuelve a pulsar Q para salir sin guardar."
+                        "Tienes cambios sin guardar. Pulsa Enter para guardarlos, o vuelve a pulsar Q para salir sin guardar."
                             .into(),
                     );
                 } else {
@@ -622,7 +526,7 @@ impl App {
             KeyCode::Char('p') => {
                 if self.hay_cambios_pendientes() {
                     self.mensaje_error = Some(
-                        "Tienes cambios sin sincronizar. Pulsa Enter para guardarlos antes de cambiar de proyecto.".into(),
+                        "Tienes cambios sin guardar. Pulsa Enter para guardarlos antes de cambiar de proyecto.".into(),
                     );
                 } else {
                     self.proyecto_actual = None;
@@ -661,16 +565,13 @@ impl App {
                 self.modo = Modo::FiltrarEtiquetas(cursor_inicial);
             }
 
-            // Enter abre el popup para escribir el mensaje de commit; la
-            // sincronización real ocurre al confirmar ese popup.
+            // Enter abre una confirmación sencilla antes de escribir los
+            // cambios pendientes en disco. No hay ningún git de por medio.
             KeyCode::Enter => {
                 if !self.hay_cambios_pendientes() {
-                    self.mensaje_error = Some("No hay cambios pendientes que sincronizar.".into());
+                    self.mensaje_error = Some("No hay cambios pendientes que guardar.".into());
                 } else {
-                    self.modo = Modo::FormularioSincronizar(FormularioSincronizar {
-                        mensaje: self.mensaje_commit_sugerido(),
-                        metodo: self.metodo_push_inicial(),
-                    });
+                    self.modo = Modo::ConfirmarGuardado;
                 }
             }
 
@@ -705,8 +606,8 @@ impl App {
                 if let Some(tarea) = self.tarea_resaltada() {
                     if let Some(t) = self.tareas.iter_mut().find(|t| t.id == tarea.id) {
                         t.estado = nuevo_estado;
-                        if t.sincronizacion == EstadoSincronizacion::Sincronizada {
-                            t.sincronizacion = EstadoSincronizacion::PendienteActualizar;
+                        if t.sincronizacion == EstadoGuardado::Guardada {
+                            t.sincronizacion = EstadoGuardado::PendienteActualizar;
                         }
                     }
                     // El foco sigue a la tarea: nos movemos a la columna de
@@ -735,7 +636,7 @@ impl App {
             KeyCode::Char('r') => {
                 if self.hay_cambios_pendientes() {
                     self.mensaje_error = Some(
-                        "Tienes cambios sin sincronizar. Pulsa Enter para guardarlos antes de refrescar.".into(),
+                        "Tienes cambios sin guardar. Pulsa Enter para guardarlos antes de refrescar.".into(),
                     );
                 } else {
                     self.recargar_tareas();
@@ -785,9 +686,9 @@ impl App {
                 let ruta = form.ruta.trim().to_string();
                 let ruta_path = PathBuf::from(&ruta);
 
-                if let Err(e) = git::preparar_repositorio(&ruta_path) {
+                if let Err(e) = almacen::preparar_carpeta_proyecto(&ruta_path) {
                     self.mensaje_error =
-                        Some(format!("No se pudo preparar el repositorio en '{ruta}': {e}"));
+                        Some(format!("No se pudo preparar la carpeta en '{ruta}': {e}"));
                     self.modo = Modo::FormularioNuevoProyecto(form);
                     return;
                 }
@@ -804,7 +705,6 @@ impl App {
                     nombre_proyecto: nombre,
                     descripcion_proyecto: descripcion,
                     fecha_creacion: chrono::Local::now().naive_local(),
-                    metodo_push: None,
                 };
                 self.abrir_proyecto(proyecto);
             }
@@ -855,11 +755,11 @@ impl App {
                     .then(|| form.descripcion.trim().to_string());
                 let rutas_existentes: Vec<String> =
                     self.tareas.iter().map(|t| t.id.clone()).collect();
-                let nombre_archivo = git::generar_slug(&titulo, &rutas_existentes);
-                let ruta = format!("{}/{}", git::CARPETA_TAREAS, nombre_archivo);
+                let nombre_archivo = almacen::generar_slug(&titulo, &rutas_existentes);
+                let ruta = format!("{}/{}", almacen::CARPETA_TAREAS, nombre_archivo);
 
                 // La tarea se guarda solo en memoria; no se escribe en disco
-                // hasta que el usuario pulse Enter en el tablero para sincronizar.
+                // hasta que el usuario pulse Enter en el tablero para guardar.
                 self.tareas.push(Tarea {
                     id: ruta,
                     titulo,
@@ -869,7 +769,7 @@ impl App {
                     fecha_limite: None, // se podrá añadir más adelante con un selector de fecha
                     etiquetas: Vec::new(),
                     error_formato: None,
-                    sincronizacion: EstadoSincronizacion::PendienteCrear,
+                    sincronizacion: EstadoGuardado::PendienteCrear,
                 });
 
                 self.modo = Modo::Navegacion;
@@ -926,12 +826,12 @@ impl App {
                 let color = form.color_actual().to_string();
 
                 // La etiqueta se guarda solo en memoria; se escribe en
-                // etiquetas.yaml al sincronizar (Enter en el tablero).
+                // etiquetas.yaml al guardar (Enter en el tablero).
                 self.etiquetas.push(Etiqueta {
                     id: nombre.clone(),
                     nombre,
                     color,
-                    sincronizacion: EstadoSincronizacion::PendienteCrear,
+                    sincronizacion: EstadoGuardado::PendienteCrear,
                 });
 
                 self.modo = Modo::Navegacion;
@@ -941,29 +841,16 @@ impl App {
         }
     }
 
-    /// Popup que se abre al pulsar Enter en el tablero cuando hay cambios
-    /// pendientes: deja escribir el mensaje de commit y elegir SSH/HTTPS
-    /// antes de sincronizar.
-    fn tecla_formulario_sincronizar(&mut self, tecla: KeyEvent, mut form: FormularioSincronizar) {
+    /// Confirmación que se abre al pulsar Enter en el tablero cuando hay
+    /// cambios pendientes: solo pregunta si se escriben en disco, ya.
+    fn tecla_confirmar_guardado(&mut self, tecla: KeyEvent) {
         match tecla.code {
-            KeyCode::Esc => self.modo = Modo::Navegacion,
-            KeyCode::Left | KeyCode::Right => {
-                form.metodo = form.metodo.siguiente();
-                self.modo = Modo::FormularioSincronizar(form);
-            }
-            KeyCode::Char(c) => {
-                form.mensaje.push(c);
-                self.modo = Modo::FormularioSincronizar(form);
-            }
-            KeyCode::Backspace => {
-                form.mensaje.pop();
-                self.modo = Modo::FormularioSincronizar(form);
-            }
-            KeyCode::Enter => {
+            KeyCode::Esc | KeyCode::Char('n') => self.modo = Modo::Navegacion,
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('s') => {
                 self.modo = Modo::Navegacion;
-                self.sincronizar_cambios(&form.mensaje, form.metodo);
+                self.guardar_cambios();
             }
-            _ => self.modo = Modo::FormularioSincronizar(form),
+            _ => {}
         }
     }
 
@@ -993,8 +880,8 @@ impl App {
                         } else {
                             t.etiquetas.push(etiqueta.nombre.clone());
                         }
-                        if t.sincronizacion == EstadoSincronizacion::Sincronizada {
-                            t.sincronizacion = EstadoSincronizacion::PendienteActualizar;
+                        if t.sincronizacion == EstadoGuardado::Guardada {
+                            t.sincronizacion = EstadoGuardado::PendienteActualizar;
                         }
                     }
                 }
@@ -1040,16 +927,16 @@ impl App {
                     .tareas
                     .iter()
                     .find(|t| t.id == id)
-                    .map(|t| t.sincronizacion == EstadoSincronizacion::PendienteCrear);
+                    .map(|t| t.sincronizacion == EstadoGuardado::PendienteCrear);
                 match era_pendiente_crear {
                     Some(true) => {
                         // Nunca llegó a existir en disco: se puede quitar sin más.
                         self.tareas.retain(|t| t.id != id);
                     }
                     Some(false) => {
-                        // Se marca para borrar del repo en la próxima sincronización.
+                        // Se marca para borrar del disco en el próximo guardado.
                         if let Some(t) = self.tareas.iter_mut().find(|t| t.id == id) {
-                            t.sincronizacion = EstadoSincronizacion::PendienteEliminar;
+                            t.sincronizacion = EstadoGuardado::PendienteEliminar;
                         }
                     }
                     None => {}

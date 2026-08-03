@@ -8,10 +8,9 @@ use ratatui::{
 
 use crate::app::{
     AccionConfirmable, App, COLORES_ETIQUETA, CampoProyecto, CampoTarea, Columna,
-    FormularioEtiqueta, FormularioProyecto, FormularioSincronizar, FormularioTarea, Modo,
-    Prioridad, SeleccionEtiquetas,
+    FormularioEtiqueta, FormularioProyecto, FormularioTarea, Modo, Prioridad, SeleccionEtiquetas,
 };
-use crate::models::{EstadoSincronizacion, MetodoPush, Tarea};
+use crate::models::{EstadoGuardado, Tarea};
 
 // ============================================================
 //  PALETA
@@ -59,9 +58,9 @@ pub fn dibujar(f: &mut Frame, app: &App) {
             pintar_tablero(f, app);
             pintar_popup_etiqueta(f, form, app.mensaje_error.as_deref());
         }
-        Modo::FormularioSincronizar(form) => {
+        Modo::ConfirmarGuardado => {
             pintar_tablero(f, app);
-            pintar_popup_sincronizar(f, form, app);
+            pintar_popup_confirmar_guardado(f, app);
         }
         Modo::AsignarEtiquetas(sel) => {
             pintar_tablero(f, app);
@@ -342,7 +341,7 @@ fn pintar_columna(
 
     for (i, tarea) in tareas.iter().enumerate() {
         let seleccionada = activa && i == app.tarea_seleccionada;
-        let pendiente = tarea.sincronizacion != EstadoSincronizacion::Sincronizada;
+        let pendiente = tarea.sincronizacion != EstadoGuardado::Guardada;
         let color_borde = if seleccionada {
             COLOR_ACENTO
         } else if pendiente {
@@ -516,9 +515,9 @@ fn pintar_detalle(f: &mut Frame, area: Rect, app: &App) {
         Span::styled(format!("● {texto_pr}   "), Style::default().fg(color_pr)),
         Span::styled(vence, Style::default().fg(COLOR_TEXTO_SEC)),
     ];
-    if tarea.sincronizacion != EstadoSincronizacion::Sincronizada {
+    if tarea.sincronizacion != EstadoGuardado::Guardada {
         spans_cabecera.push(Span::styled(
-            "   ● sin sincronizar",
+            "   ● sin guardar",
             Style::default().fg(COLOR_PENDIENTE),
         ));
     }
@@ -587,7 +586,7 @@ fn pintar_pie_tablero(f: &mut Frame, area: Rect, app: &App) {
         ("F", "filtrar"),
         ("M", "mover"),
         ("D", "eliminar"),
-        ("Enter", "sincronizar"),
+        ("Enter", "guardar"),
         ("R", "refrescar"),
         ("P", "proyectos"),
         ("?", "ayuda"),
@@ -677,7 +676,7 @@ fn pintar_popup_proyecto(f: &mut Frame, form: &FormularioProyecto, mensaje_error
         f,
         area,
         "Nuevo proyecto",
-        Some("La ruta debe ser una carpeta local; si no es aún un repo git, se inicializa"),
+        Some("La ruta debe ser una carpeta local; se crea si no existe"),
     );
 
     let filas = Layout::default()
@@ -919,81 +918,39 @@ fn pintar_popup_etiqueta(f: &mut Frame, form: &FormularioEtiqueta, mensaje_error
     f.render_widget(Paragraph::new(pie), filas[7]);
 }
 
-fn pintar_popup_sincronizar(f: &mut Frame, form: &FormularioSincronizar, app: &App) {
-    let area = area_centrada(52, 52, f.area());
-    let interior = marco_popup(
-        f,
-        area,
-        "Sincronizar con GitHub",
-        Some("Este texto se usará como mensaje de commit"),
-    );
+fn pintar_popup_confirmar_guardado(f: &mut Frame, app: &App) {
+    let area = area_centrada(48, 30, f.area());
+    let interior = marco_popup(f, area, "Guardar cambios", None);
 
     let cantidad = app.contar_cambios_pendientes();
     let plural = if cantidad == 1 { "cambio" } else { "cambios" };
 
     let filas = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Length(4),
-            Constraint::Length(1),
-            Constraint::Length(3),
-            Constraint::Min(0),
-            Constraint::Length(1),
-        ])
+        .constraints([Constraint::Length(2), Constraint::Min(0), Constraint::Length(1)])
         .margin(1)
         .split(interior);
 
     f.render_widget(
-        Paragraph::new(format!("{cantidad} {plural} listos para subir a GitHub"))
-            .style(Style::default().fg(COLOR_TEXTO_SEC)),
+        Paragraph::new(format!(
+            "Tienes {cantidad} {plural} sin guardar. Se van a escribir en disco, en la carpeta del proyecto."
+        ))
+        .wrap(Wrap { trim: false })
+        .style(Style::default().fg(COLOR_TEXTO_SEC)),
         filas[0],
     );
-
-    pintar_campo_texto(f, filas[1], "MENSAJE DE COMMIT", &form.mensaje, true);
-
-    f.render_widget(
-        Paragraph::new("SUBIR POR").style(Style::default().fg(COLOR_TEXTO_SEC)),
-        filas[2],
-    );
-
-    let opciones = [MetodoPush::Ssh, MetodoPush::Https];
-    let cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)])
-        .split(filas[3]);
-    for (i, valor) in opciones.iter().enumerate() {
-        let activa = form.metodo == *valor;
-        let color = if activa { COLOR_ACENTO } else { COLOR_BORDE };
-        let color_texto = if activa { COLOR_ACENTO } else { COLOR_TEXTO_SEC };
-        f.render_widget(
-            Paragraph::new(valor.como_texto())
-                .alignment(Alignment::Center)
-                .style(Style::default().fg(color_texto))
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(color)),
-                ),
-            cols[i],
-        );
-    }
 
     if let Some(err) = &app.mensaje_error {
         f.render_widget(
             Paragraph::new(err.as_str())
                 .wrap(Wrap { trim: false })
                 .style(Style::default().fg(COLOR_ALTA)),
-            filas[4],
+            filas[1],
         );
     }
 
-    let pie = linea_atajos(&[
-        ("←/→", "método"),
-        ("Enter", "confirmar y sincronizar"),
-        ("Esc", "cancelar"),
-    ]);
-    f.render_widget(Paragraph::new(pie), filas[5]);
+    let pie = linea_atajos(&[("Enter", "guardar"), ("Esc", "cancelar")]);
+    f.render_widget(Paragraph::new(pie), filas[2]);
 }
 
 fn pintar_popup_asignar_etiquetas(f: &mut Frame, sel: &SeleccionEtiquetas, app: &App) {
@@ -1194,19 +1151,19 @@ fn pintar_popup_ayuda(f: &mut Frame) {
     let atajos: [(&str, &str); 15] = [
         ("↑ ↓", "Moverse entre tareas o proyectos"),
         ("← →", "Cambiar de columna"),
-        ("Enter", "En el tablero: escribir mensaje y sincronizar (commit + push). En formularios/proyectos: confirmar/abrir"),
+        ("Enter", "En el tablero: guardar los cambios pendientes en disco. En formularios/proyectos: confirmar/abrir"),
         ("N", "Nuevo proyecto o nueva tarea"),
         ("E", "Nueva etiqueta"),
         ("T", "Asignar/quitar etiquetas de la tarea resaltada"),
         ("F", "Filtrar el tablero por una etiqueta"),
-        ("M", "Mover la tarea a la siguiente columna (local, hasta sincronizar)"),
-        ("D", "Eliminar (pide confirmación, local hasta sincronizar)"),
+        ("M", "Mover la tarea a la siguiente columna (local, hasta guardar)"),
+        ("D", "Eliminar (pide confirmación, local hasta guardar)"),
         ("R", "Releer las tareas del repositorio local (bloqueado si hay cambios sin guardar)"),
         ("P", "Volver a la selección de proyecto"),
         ("Tab", "Siguiente campo en un formulario"),
         ("Esc", "Cancelar / cerrar"),
         ("Q", "Salir de Rustask"),
-        ("●", "Marca una tarea o etiqueta con cambios aún no sincronizados"),
+        ("●", "Marca una tarea o etiqueta con cambios aún no guardados"),
     ];
     let lineas: Vec<Line> = atajos
         .iter()
@@ -1233,7 +1190,7 @@ fn pintar_popup_ayuda(f: &mut Frame) {
 fn pintar_aviso_cambios_pendientes(f: &mut Frame, cantidad: usize) {
     let area = f.area();
     let plural = if cantidad == 1 { "cambio" } else { "cambios" };
-    let texto = format!(" ● {cantidad} {plural} sin sincronizar · [Enter] guardar en GitHub ");
+    let texto = format!(" ● {cantidad} {plural} sin guardar · [Enter] guardar en disco ");
     let ancho = (texto.len() as u16).min(area.width);
     if ancho == 0 {
         return;
@@ -1258,7 +1215,7 @@ fn pintar_aviso_cambios_pendientes(f: &mut Frame, cantidad: usize) {
 
 fn pintar_estado_cargando(f: &mut Frame) {
     let area = f.area();
-    let texto = " ⏳ Sincronizando con GitHub… ";
+    let texto = " ⏳ Guardando… ";
     let ancho = texto.len() as u16;
     if area.width <= ancho {
         return;
@@ -1281,12 +1238,11 @@ fn pintar_estado_cargando(f: &mut Frame) {
     );
 }
 
-/// Antes esto era una franja de una sola línea en la parte de arriba de la
-/// terminal, así que un mensaje de varias líneas (típico de un `git push`
-/// rechazado: "To <url>" + "! [rejected]" + "error: ..." + varios "hint:")
-/// se veía cortado tras la primera línea. Ahora es un popup con borde que
-/// envuelve el texto y crece verticalmente según haga falta, hasta un
-/// límite razonable en pantallas pequeñas.
+/// Esto es un popup con borde que envuelve el texto y crece verticalmente
+/// según haga falta (hasta un límite razonable en pantallas pequeñas), en
+/// vez de una franja fija de una sola línea — así, si algún día `almacen.rs`
+/// devuelve un error largo (por ejemplo, de E/S con varias líneas), se ve
+/// completo en vez de cortado.
 fn pintar_error_global(f: &mut Frame, mensaje: &str) {
     let area_total = f.area();
     let color_texto_alerta = Color::Rgb(20, 10, 10);

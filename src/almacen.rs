@@ -1,9 +1,8 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Command;
 
-use crate::models::{EstadoSincronizacion, Etiqueta, MetodoPush, NuevaTarea, Tarea};
+use crate::models::{EstadoGuardado, Etiqueta, NuevaTarea, Tarea};
 
 pub const CARPETA_TAREAS: &str = "tareas";
 const ARCHIVO_ETIQUETAS: &str = "etiquetas.yaml";
@@ -13,164 +12,27 @@ const ARCHIVO_ETIQUETAS: &str = "etiquetas.yaml";
 // ============================================================
 
 #[derive(Debug)]
-pub enum ErrorGit {
+pub enum ErrorAlmacen {
     Io(String),
-    Git(String),
     Formato(String),
 }
 
-impl std::fmt::Display for ErrorGit {
+impl std::fmt::Display for ErrorAlmacen {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ErrorGit::Io(msg) => write!(f, "Error de E/S: {msg}"),
-            ErrorGit::Git(msg) => write!(f, "git: {msg}"),
-            ErrorGit::Formato(msg) => write!(f, "Formato inválido: {msg}"),
+            ErrorAlmacen::Io(msg) => write!(f, "Error de E/S: {msg}"),
+            ErrorAlmacen::Formato(msg) => write!(f, "Formato inválido: {msg}"),
         }
     }
 }
 
-impl From<std::io::Error> for ErrorGit {
+impl From<std::io::Error> for ErrorAlmacen {
     fn from(error: std::io::Error) -> Self {
-        ErrorGit::Io(error.to_string())
+        ErrorAlmacen::Io(error.to_string())
     }
 }
 
-pub type Resultado<T> = Result<T, ErrorGit>;
-
-// ============================================================
-//  UTILIDADES DE REPOSITORIO
-// ============================================================
-
-pub fn es_repositorio_git(ruta: &Path) -> bool {
-    ruta.join(".git").exists()
-}
-
-/// Ejecuta `git <args...>` con el directorio de trabajo puesto en `ruta_repo`.
-/// Devuelve stdout si el comando terminó con éxito, o un ErrorGit::Git con el
-/// stderr si no.
-fn ejecutar_git(ruta_repo: &Path, args: &[&str]) -> Resultado<String> {
-    let salida = Command::new("git")
-        .args(args)
-        .current_dir(ruta_repo)
-        .output()
-        .map_err(|e| ErrorGit::Io(format!("no se pudo ejecutar `git {}`: {e}", args.join(" "))))?;
-
-    if salida.status.success() {
-        Ok(String::from_utf8_lossy(&salida.stdout).to_string())
-    } else {
-        Err(ErrorGit::Git(
-            String::from_utf8_lossy(&salida.stderr).trim().to_string(),
-        ))
-    }
-}
-
-/// Resumen de lo que pasó al intentar subir los cambios. El commit local
-/// puede haber tenido éxito aunque el push falle (sin red, sin credenciales
-/// configuradas, etc.); en ese caso no se pierde nada, solo falta el `git
-/// push` que el usuario puede reintentar más tarde.
-pub struct ResumenSync {
-    pub hubo_commit: bool,
-    pub push_ok: bool,
-    pub error_push: Option<String>,
-}
-
-// ------------------------------------------------------------
-//  SSH <-> HTTPS: no tocamos `.git/config`, solo calculamos la URL
-//  equivalente para el método elegido y le pasamos esa URL a `git push`.
-// ------------------------------------------------------------
-
-/// URL configurada actualmente para el remoto `origin`.
-fn url_remota_actual(ruta_repo: &Path) -> Resultado<String> {
-    Ok(ejecutar_git(ruta_repo, &["remote", "get-url", "origin"])?
-        .trim()
-        .to_string())
-}
-
-/// Extrae `(owner, repo)` de una URL de GitHub en formato SSH o HTTPS.
-/// Devuelve `None` si la URL no es reconocible (remoto que no es de GitHub,
-/// alias definido en `~/.ssh/config`, etc.) para poder caer al `git push`
-/// normal en ese caso.
-fn owner_y_repo_github(url: &str) -> Option<(String, String)> {
-    let sin_git = url.strip_suffix(".git").unwrap_or(url);
-    let resto = sin_git
-        .strip_prefix("git@github.com:")
-        .or_else(|| sin_git.strip_prefix("https://github.com/"))
-        .or_else(|| sin_git.strip_prefix("ssh://git@github.com/"))?;
-    let mut partes = resto.splitn(2, '/');
-    let owner = partes.next()?.to_string();
-    let repo = partes.next()?.to_string();
-    if owner.is_empty() || repo.is_empty() {
-        return None;
-    }
-    Some((owner, repo))
-}
-
-/// Traduce la URL del remoto al método de push pedido, manteniendo la misma
-/// cuenta y repositorio.
-fn convertir_url_remota(url: &str, metodo: MetodoPush) -> Option<String> {
-    let (owner, repo) = owner_y_repo_github(url)?;
-    Some(match metodo {
-        MetodoPush::Ssh => format!("git@github.com:{owner}/{repo}.git"),
-        MetodoPush::Https => format!("https://github.com/{owner}/{repo}.git"),
-    })
-}
-
-/// Adivina si el remoto `origin` está configurado en SSH o HTTPS, para
-/// preseleccionar algo razonable la primera vez que se abre el popup de
-/// sincronizar en un proyecto (antes de que el usuario haya elegido nunca).
-pub fn detectar_metodo_remoto(ruta_repo: &Path) -> MetodoPush {
-    match url_remota_actual(ruta_repo) {
-        Ok(url) if url.starts_with("https://") => MetodoPush::Https,
-        _ => MetodoPush::Ssh,
-    }
-}
-
-/// `git add -A` + `git commit -m mensaje` + `git push`, en la carpeta del
-/// proyecto. Esto es lo único que toca a GitHub: ocurre una sola vez, al
-/// confirmar el popup de sincronización, nunca en cada tecla.
-///
-/// El push se hace al método elegido por el usuario (SSH o HTTPS) sin
-/// reescribir el remoto `origin` guardado en `.git/config`: se calcula la
-/// URL equivalente y se le pasa explícitamente a `git push <url> HEAD`. Si
-/// el remoto no es una URL de GitHub reconocible, se cae al `git push` de
-/// siempre (usando lo que ya esté configurado).
-pub fn confirmar_y_subir(
-    ruta_repo: &Path,
-    mensaje: &str,
-    metodo: MetodoPush,
-) -> Resultado<ResumenSync> {
-    ejecutar_git(ruta_repo, &["add", "-A"])?;
-
-    let hubo_commit = match ejecutar_git(ruta_repo, &["commit", "-m", mensaje]) {
-        Ok(_) => true,
-        // Si no había nada nuevo que registrar (p. ej. un commit anterior ya
-        // se hizo pero el push había fallado) no lo tratamos como un error.
-        Err(ErrorGit::Git(msg)) if msg.to_lowercase().contains("nothing to commit") => false,
-        Err(otro) => return Err(otro),
-    };
-
-    let url_objetivo = url_remota_actual(ruta_repo)
-        .ok()
-        .and_then(|actual| convertir_url_remota(&actual, metodo));
-
-    let resultado_push = match &url_objetivo {
-        Some(url) => ejecutar_git(ruta_repo, &["push", url, "HEAD"]),
-        None => ejecutar_git(ruta_repo, &["push"]),
-    };
-
-    match resultado_push {
-        Ok(_) => Ok(ResumenSync {
-            hubo_commit,
-            push_ok: true,
-            error_push: None,
-        }),
-        Err(e) => Ok(ResumenSync {
-            hubo_commit,
-            push_ok: false,
-            error_push: Some(e.to_string()),
-        }),
-    }
-}
+pub type Resultado<T> = Result<T, ErrorAlmacen>;
 
 // ============================================================
 //  TAREAS: lectura
@@ -251,7 +113,7 @@ fn parsear_tarea(ruta_relativa: &str, contenido: &str) -> Tarea {
         fecha_limite: fm.fecha_limite,
         etiquetas: fm.etiquetas.unwrap_or_default(),
         error_formato: None,
-        sincronizacion: EstadoSincronizacion::Sincronizada,
+        sincronizacion: EstadoGuardado::Guardada,
     }
 }
 
@@ -270,13 +132,13 @@ fn tarea_degradada(
         fecha_limite: None,
         etiquetas: Vec::new(),
         error_formato: motivo,
-        sincronizacion: EstadoSincronizacion::Sincronizada,
+        sincronizacion: EstadoGuardado::Guardada,
     }
 }
 
-/// Lee todas las tareas directamente de `<ruta_repo>/tareas/*.md`.
-pub fn listar_tareas(ruta_repo: &Path) -> Resultado<Vec<Tarea>> {
-    let carpeta = ruta_repo.join(CARPETA_TAREAS);
+/// Lee todas las tareas directamente de `<ruta_proyecto>/tareas/*.md`.
+pub fn listar_tareas(ruta_proyecto: &Path) -> Resultado<Vec<Tarea>> {
+    let carpeta = ruta_proyecto.join(CARPETA_TAREAS);
     if !carpeta.exists() {
         return Ok(Vec::new());
     }
@@ -301,7 +163,7 @@ pub fn listar_tareas(ruta_repo: &Path) -> Resultado<Vec<Tarea>> {
 }
 
 // ============================================================
-//  TAREAS: escritura (solo en disco; el commit lo hace confirmar_y_subir)
+//  TAREAS: escritura en disco
 // ============================================================
 
 fn construir_markdown(
@@ -328,10 +190,14 @@ fn construir_markdown(
     format!("---\n{yaml}---\n{}\n", descripcion.unwrap_or("").trim())
 }
 
-/// Crea o sobrescribe el .md de una tarea con su contenido actual. Al no
-/// depender de ningún `sha` remoto, sirve tanto para "crear" como para
-/// "actualizar": simplemente se escribe el archivo tal cual está en memoria.
-pub fn escribir_tarea(ruta_repo: &Path, ruta_relativa: &str, datos: &NuevaTarea) -> Resultado<()> {
+/// Crea o sobrescribe el .md de una tarea con su contenido actual: sirve
+/// tanto para "crear" como para "actualizar", simplemente se escribe el
+/// archivo tal cual está en memoria.
+pub fn escribir_tarea(
+    ruta_proyecto: &Path,
+    ruta_relativa: &str,
+    datos: &NuevaTarea,
+) -> Resultado<()> {
     let contenido = construir_markdown(
         &datos.titulo,
         &datos.prioridad,
@@ -340,7 +206,7 @@ pub fn escribir_tarea(ruta_repo: &Path, ruta_relativa: &str, datos: &NuevaTarea)
         &datos.etiquetas,
         datos.descripcion.as_deref(),
     );
-    let ruta_absoluta = ruta_repo.join(ruta_relativa);
+    let ruta_absoluta = ruta_proyecto.join(ruta_relativa);
     if let Some(carpeta) = ruta_absoluta.parent() {
         std::fs::create_dir_all(carpeta)?;
     }
@@ -348,8 +214,8 @@ pub fn escribir_tarea(ruta_repo: &Path, ruta_relativa: &str, datos: &NuevaTarea)
     Ok(())
 }
 
-pub fn borrar_tarea(ruta_repo: &Path, ruta_relativa: &str) -> Resultado<()> {
-    let ruta_absoluta = ruta_repo.join(ruta_relativa);
+pub fn borrar_tarea(ruta_proyecto: &Path, ruta_relativa: &str) -> Resultado<()> {
+    let ruta_absoluta = ruta_proyecto.join(ruta_relativa);
     if ruta_absoluta.exists() {
         std::fs::remove_file(ruta_absoluta)?;
     }
@@ -357,7 +223,7 @@ pub fn borrar_tarea(ruta_repo: &Path, ruta_relativa: &str) -> Resultado<()> {
 }
 
 // ============================================================
-//  ETIQUETAS: se guardan en <repo>/etiquetas.yaml
+//  ETIQUETAS: se guardan en <proyecto>/etiquetas.yaml
 // ============================================================
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -366,14 +232,14 @@ struct EtiquetaGuardada {
     color: String,
 }
 
-pub fn listar_etiquetas(ruta_repo: &Path) -> Resultado<Vec<Etiqueta>> {
-    let ruta_archivo = ruta_repo.join(ARCHIVO_ETIQUETAS);
+pub fn listar_etiquetas(ruta_proyecto: &Path) -> Resultado<Vec<Etiqueta>> {
+    let ruta_archivo = ruta_proyecto.join(ARCHIVO_ETIQUETAS);
     if !ruta_archivo.exists() {
         return Ok(Vec::new());
     }
     let contenido = std::fs::read_to_string(&ruta_archivo)?;
     let etiquetas: Vec<EtiquetaGuardada> = serde_yaml::from_str(&contenido)
-        .map_err(|e| ErrorGit::Formato(format!("{ARCHIVO_ETIQUETAS} inválido: {e}")))?;
+        .map_err(|e| ErrorAlmacen::Formato(format!("{ARCHIVO_ETIQUETAS} inválido: {e}")))?;
 
     Ok(etiquetas
         .into_iter()
@@ -381,15 +247,15 @@ pub fn listar_etiquetas(ruta_repo: &Path) -> Resultado<Vec<Etiqueta>> {
             id: e.nombre.clone(),
             nombre: e.nombre,
             color: e.color,
-            sincronizacion: EstadoSincronizacion::Sincronizada,
+            sincronizacion: EstadoGuardado::Guardada,
         })
         .collect())
 }
 
 /// Sobrescribe `etiquetas.yaml` con la lista completa de etiquetas actuales.
 /// Es más simple que ir aplicando altas una a una, y como es un archivo
-/// pequeño no pasa nada por reescribirlo entero cada vez que se sincroniza.
-pub fn escribir_etiquetas(ruta_repo: &Path, etiquetas: &[Etiqueta]) -> Resultado<()> {
+/// pequeño no pasa nada por reescribirlo entero cada vez que se guarda.
+pub fn escribir_etiquetas(ruta_proyecto: &Path, etiquetas: &[Etiqueta]) -> Resultado<()> {
     let guardadas: Vec<EtiquetaGuardada> = etiquetas
         .iter()
         .map(|e| EtiquetaGuardada {
@@ -398,28 +264,26 @@ pub fn escribir_etiquetas(ruta_repo: &Path, etiquetas: &[Etiqueta]) -> Resultado
         })
         .collect();
     let yaml = serde_yaml::to_string(&guardadas)
-        .map_err(|e| ErrorGit::Formato(format!("no se pudo serializar etiquetas: {e}")))?;
-    std::fs::write(ruta_repo.join(ARCHIVO_ETIQUETAS), yaml)?;
+        .map_err(|e| ErrorAlmacen::Formato(format!("no se pudo serializar etiquetas: {e}")))?;
+    std::fs::write(ruta_proyecto.join(ARCHIVO_ETIQUETAS), yaml)?;
     Ok(())
 }
 
 // ============================================================
-//  PROYECTOS: preparar una carpeta local como repo de rustask
+//  PROYECTOS: preparar una carpeta local para Rustask
 // ============================================================
 
-/// Se asegura de que `ruta` exista, sea un repositorio git (inicializándolo
-/// si hace falta) y tenga la carpeta `tareas/`.
-pub fn preparar_repositorio(ruta: &Path) -> Resultado<()> {
+/// Se asegura de que `ruta` exista y tenga la carpeta `tareas/`. No hace
+/// nada relacionado con git: si el usuario quiere llevar sus tareas a un
+/// repositorio, lo configura él mismo fuera de Rustask.
+pub fn preparar_carpeta_proyecto(ruta: &Path) -> Resultado<()> {
     std::fs::create_dir_all(ruta)?;
-    if !es_repositorio_git(ruta) {
-        ejecutar_git(ruta, &["init"])?;
-    }
     std::fs::create_dir_all(ruta.join(CARPETA_TAREAS))?;
     Ok(())
 }
 
 // ============================================================
-//  SLUG del nombre de archivo (igual que antes)
+//  SLUG del nombre de archivo
 // ============================================================
 
 pub fn generar_slug(titulo: &str, rutas_existentes: &[String]) -> String {

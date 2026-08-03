@@ -1,6 +1,6 @@
 mod app;
 mod config;
-mod git_local;
+mod almacen;
 mod models;
 mod ui;
 

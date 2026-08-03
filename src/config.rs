@@ -1,4 +1,4 @@
-use crate::models::{MetodoPush, Proyecto};
+use crate::models::Proyecto;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -6,11 +6,12 @@ use std::path::PathBuf;
 //  Registro local de proyectos
 // ------------------------------------------------------------
 //
-// Rustask ya no habla con la API de GitHub para nada: las tareas y
-// etiquetas se leen y escriben directamente en un repositorio git que
-// el usuario ya tiene clonado en su disco. Lo único que necesitamos
-// recordar entre sesiones es qué carpetas locales corresponden a qué
-// proyectos, y eso se guarda aquí.
+// Rustask no habla con ningún servicio remoto: las tareas y etiquetas se
+// leen y escriben directamente como archivos de texto en una carpeta que
+// el usuario elige. Lo único que necesitamos recordar entre sesiones es
+// qué carpetas locales corresponden a qué proyectos, y eso se guarda aquí.
+// Lo que el usuario haga después con esa carpeta (meterla en git, en la
+// nube, o dejarla tal cual) no le importa a Rustask en absoluto.
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct ConfigArchivo {
@@ -23,11 +24,6 @@ struct ProyectoGuardado {
     nombre: String,
     descripcion: Option<String>,
     ruta: String,
-    /// Recordado entre sesiones para no tener que elegir SSH/HTTPS cada vez
-    /// que se sincroniza. Los proyectos guardados antes de que existiera
-    /// esta opción simplemente no traen el campo (de ahí el `default`).
-    #[serde(default)]
-    metodo_push: Option<MetodoPush>,
 }
 
 fn ruta_config() -> Option<PathBuf> {
@@ -65,16 +61,15 @@ pub fn listar_proyectos() -> Vec<Proyecto> {
             id: p.ruta,
             nombre_proyecto: p.nombre,
             descripcion_proyecto: p.descripcion,
-            // No tenemos una fecha de creación real (no viene de ninguna API);
-            // usamos el momento en que se lista solo para poder mostrar algo.
+            // No tenemos una fecha de creación real; usamos el momento en
+            // que se lista solo para poder mostrar algo.
             fecha_creacion: chrono::Local::now().naive_local(),
-            metodo_push: p.metodo_push,
         })
         .collect()
 }
 
-/// Registra un nuevo proyecto local (carpeta + repo git) para que aparezca
-/// en la lista la próxima vez que se abra Rustask.
+/// Registra un nuevo proyecto local (carpeta) para que aparezca en la
+/// lista la próxima vez que se abra Rustask.
 pub fn registrar_proyecto(
     nombre: &str,
     descripcion: Option<&str>,
@@ -85,21 +80,6 @@ pub fn registrar_proyecto(
         nombre: nombre.to_string(),
         descripcion: descripcion.map(|s| s.to_string()),
         ruta: ruta.to_string(),
-        metodo_push: None,
     });
     guardar_config(&config)
-}
-
-/// Recuerda, para la próxima vez, qué método de push (SSH/HTTPS) eligió el
-/// usuario para este proyecto. Se llama justo después de un push exitoso
-/// desde el popup de sincronización. Si el proyecto no está en el config
-/// por alguna razón, no hace nada (no es un error grave: simplemente se
-/// volverá a preguntar/detectar la próxima vez).
-pub fn actualizar_metodo_push(ruta: &str, metodo: MetodoPush) -> std::io::Result<()> {
-    let mut config = leer_config();
-    if let Some(proyecto) = config.proyectos.iter_mut().find(|p| p.ruta == ruta) {
-        proyecto.metodo_push = Some(metodo);
-        guardar_config(&config)?;
-    }
-    Ok(())
 }
