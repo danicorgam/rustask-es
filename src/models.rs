@@ -12,13 +12,7 @@ pub struct Proyecto {
 // ------------------------------------------------------------
 //  Estado de guardado en disco
 // ------------------------------------------------------------
-//
-// Las tareas y etiquetas viven primero en memoria y solo se escriben en
-// disco (como archivos .md / .yaml normales, sin ningún git de por medio)
-// cuando el usuario confirma "guardar" en el tablero. Este enum indica si
-// un elemento ya está reflejado en disco o si tiene cambios pendientes de
-// escribir. Lo que el usuario haga después con esos archivos (llevarlos a
-// git, a Dropbox, a donde sea) es cosa suya: a Rustask no le importa.
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EstadoGuardado {
     Guardada,

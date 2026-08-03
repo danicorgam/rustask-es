@@ -5,13 +5,6 @@ use std::path::PathBuf;
 // ------------------------------------------------------------
 //  Registro local de proyectos
 // ------------------------------------------------------------
-//
-// Rustask no habla con ningún servicio remoto: las tareas y etiquetas se
-// leen y escriben directamente como archivos de texto en una carpeta que
-// el usuario elige. Lo único que necesitamos recordar entre sesiones es
-// qué carpetas locales corresponden a qué proyectos, y eso se guarda aquí.
-// Lo que el usuario haga después con esa carpeta (meterla en git, en la
-// nube, o dejarla tal cual) no le importa a Rustask en absoluto.
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 struct ConfigArchivo {
@@ -52,7 +45,6 @@ fn guardar_config(config: &ConfigArchivo) -> std::io::Result<()> {
     std::fs::write(&ruta, yaml)
 }
 
-/// Proyectos que el usuario ya ha registrado en sesiones anteriores.
 pub fn listar_proyectos() -> Vec<Proyecto> {
     leer_config()
         .proyectos
@@ -61,15 +53,11 @@ pub fn listar_proyectos() -> Vec<Proyecto> {
             id: p.ruta,
             nombre_proyecto: p.nombre,
             descripcion_proyecto: p.descripcion,
-            // No tenemos una fecha de creación real; usamos el momento en
-            // que se lista solo para poder mostrar algo.
             fecha_creacion: chrono::Local::now().naive_local(),
         })
         .collect()
 }
 
-/// Registra un nuevo proyecto local (carpeta) para que aparezca en la
-/// lista la próxima vez que se abra Rustask.
 pub fn registrar_proyecto(
     nombre: &str,
     descripcion: Option<&str>,

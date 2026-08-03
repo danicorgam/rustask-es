@@ -25,13 +25,8 @@ pub enum Modo {
     FormularioNuevoProyecto(FormularioProyecto),
     FormularioNuevaTarea(FormularioTarea),
     FormularioNuevaEtiqueta(FormularioEtiqueta),
-    // Confirmación simple antes de escribir los cambios pendientes en
-    // disco (sin nada de git de por medio).
     ConfirmarGuardado,
-    // Marcar/desmarcar las etiquetas de la tarea resaltada.
     AsignarEtiquetas(SeleccionEtiquetas),
-    // Elegir una etiqueta (o "todas") para filtrar el tablero. El valor es
-    // el cursor dentro de la lista (0 = "todas", 1..N = etiquetas).
     FiltrarEtiquetas(usize),
     Confirmacion(AccionConfirmable),
     Ayuda,
@@ -59,7 +54,6 @@ pub enum CampoProyecto {
 pub struct FormularioProyecto {
     pub nombre: String,
     pub descripcion: String,
-    /// Carpeta local donde está (o se creará) este proyecto.
     pub ruta: String,
     pub campo_activo: CampoProyecto,
 }
@@ -207,19 +201,16 @@ impl Columna {
 // ============================================================
 
 pub struct App {
-    // -- Datos cargados desde el repo local --
     pub proyectos: Vec<Proyecto>,
     pub proyecto_actual: Option<Proyecto>,
     pub tareas: Vec<Tarea>,
     pub etiquetas: Vec<Etiqueta>,
-    /// Si hay una etiqueta activa, el tablero solo muestra tareas que la tengan.
     pub filtro_etiqueta: Option<String>,
 
     pub proyecto_seleccionado: usize,
     pub columna_seleccionada: Columna,
     pub tarea_seleccionada: usize,
 
-    // -- Control de la aplicación --
     pub modo: Modo,
     pub mensaje_error: Option<String>,
     pub debe_salir: bool,
@@ -316,7 +307,6 @@ impl App {
             .collect()
     }
 
-    /// Usado por la UI para pintar los checkboxes de "etiquetas de la tarea".
     pub fn etiqueta_asignada(&self, id_tarea: &str, nombre_etiqueta: &str) -> bool {
         self.tareas
             .iter()
@@ -328,13 +318,6 @@ impl App {
     // ========================================================
     //  CAMBIOS PENDIENTES / GUARDADO
     // ========================================================
-    //
-    // Las acciones que modifican tareas o etiquetas (crear, mover, borrar,
-    // asignar etiquetas, crear etiqueta) NO tocan el disco en el momento:
-    // solo actualizan el estado local en memoria y marcan el elemento como
-    // pendiente. La escritura real (los .md / etiquetas.yaml) ocurre cuando
-    // el usuario pulsa Enter en el tablero y confirma, mediante
-    // `guardar_cambios`.
 
     pub fn hay_cambios_pendientes(&self) -> bool {
         self.tareas
@@ -360,9 +343,6 @@ impl App {
         tareas + etiquetas
     }
 
-    /// Escribe en disco todos los cambios pendientes (tareas y etiquetas),
-    /// como archivos de texto normales. No toca git ni ningún remoto: lo
-    /// que el usuario haga después con esos archivos es cosa suya.
     pub fn guardar_cambios(&mut self) {
         let Some(proyecto) = self.proyecto_actual.clone() else {
             return;
@@ -375,7 +355,6 @@ impl App {
         self.cargando = true;
         let mut errores: Vec<String> = Vec::new();
 
-        // 1) Etiquetas: si hay alguna nueva, reescribimos etiquetas.yaml entero.
         let hay_etiquetas_pendientes = self
             .etiquetas
             .iter()
@@ -391,7 +370,6 @@ impl App {
             }
         }
 
-        // 2) Tareas eliminadas.
         let tareas_a_eliminar: Vec<Tarea> = self
             .tareas
             .iter()
@@ -405,8 +383,6 @@ impl App {
             }
         }
 
-        // 3) Tareas nuevas o modificadas (mover de columna, asignar
-        //    etiquetas...): en ambos casos basta con (re)escribir el archivo.
         let tareas_a_escribir: Vec<Tarea> = self
             .tareas
             .iter()
@@ -538,7 +514,6 @@ impl App {
                 self.modo = Modo::FormularioNuevaEtiqueta(FormularioEtiqueta::nuevo())
             }
 
-            // T: asignar/quitar etiquetas de la tarea resaltada.
             KeyCode::Char('t') => {
                 if self.etiquetas.is_empty() {
                     self.mensaje_error =
@@ -551,7 +526,6 @@ impl App {
                 }
             }
 
-            // F: filtrar el tablero por una etiqueta (o quitar el filtro).
             KeyCode::Char('f') => {
                 let cursor_inicial = match &self.filtro_etiqueta {
                     Some(id) => self
@@ -565,8 +539,6 @@ impl App {
                 self.modo = Modo::FiltrarEtiquetas(cursor_inicial);
             }
 
-            // Enter abre una confirmación sencilla antes de escribir los
-            // cambios pendientes en disco. No hay ningún git de por medio.
             KeyCode::Enter => {
                 if !self.hay_cambios_pendientes() {
                     self.mensaje_error = Some("No hay cambios pendientes que guardar.".into());
@@ -610,8 +582,6 @@ impl App {
                             t.sincronizacion = EstadoGuardado::PendienteActualizar;
                         }
                     }
-                    // El foco sigue a la tarea: nos movemos a la columna de
-                    // destino y la dejamos resaltada allí (normalmente al final).
                     self.columna_seleccionada = columna_destino;
                     let posicion = self
                         .tareas_en_columna(columna_destino)
@@ -722,10 +692,7 @@ impl App {
                     CampoTarea::Descripcion => CampoTarea::Prioridad,
                     CampoTarea::Prioridad => CampoTarea::Titulo,
                 };
-                self.modo = Modo::FormularioNuevaTarea(form);
-            }
-            KeyCode::Left | KeyCode::Right if form.campo_activo == CampoTarea::Prioridad => {
-                form.prioridad = form.prioridad.siguiente();
+                self.modo = Modo::FormularioNuevaTarea(form);Code::Left | KeyCode::Right if form.c form.prioridad = form.prioridad.siguiente();
                 self.modo = Modo::FormularioNuevaTarea(form);
             }
             KeyCode::Char(c) => {
@@ -758,8 +725,6 @@ impl App {
                 let nombre_archivo = almacen::generar_slug(&titulo, &rutas_existentes);
                 let ruta = format!("{}/{}", almacen::CARPETA_TAREAS, nombre_archivo);
 
-                // La tarea se guarda solo en memoria; no se escribe en disco
-                // hasta que el usuario pulse Enter en el tablero para guardar.
                 self.tareas.push(Tarea {
                     id: ruta,
                     titulo,
@@ -825,8 +790,6 @@ impl App {
                 }
                 let color = form.color_actual().to_string();
 
-                // La etiqueta se guarda solo en memoria; se escribe en
-                // etiquetas.yaml al guardar (Enter en el tablero).
                 self.etiquetas.push(Etiqueta {
                     id: nombre.clone(),
                     nombre,
@@ -841,8 +804,6 @@ impl App {
         }
     }
 
-    /// Confirmación que se abre al pulsar Enter en el tablero cuando hay
-    /// cambios pendientes: solo pregunta si se escriben en disco, ya.
     fn tecla_confirmar_guardado(&mut self, tecla: KeyEvent) {
         match tecla.code {
             KeyCode::Esc | KeyCode::Char('n') => self.modo = Modo::Navegacion,
@@ -893,7 +854,7 @@ impl App {
 
     // ---- Modo: filtrar el tablero por etiqueta -----------------------------------------------------------------------------------------------------
     fn tecla_filtrar_etiquetas(&mut self, tecla: KeyEvent, mut cursor: usize) {
-        let total_opciones = self.etiquetas.len() + 1; // 0 = "todas (sin filtro)"
+        let total_opciones = self.etiquetas.len() + 1;
         match tecla.code {
             KeyCode::Esc | KeyCode::Char('f') => self.modo = Modo::Navegacion,
             KeyCode::Up | KeyCode::Char('k') => {
@@ -903,21 +864,15 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => {
                 cursor = (cursor + 1) % total_opciones;
                 self.modo = Modo::FiltrarEtiquetas(cursor);
-            }
-            KeyCode::Enter => {
-                self.filtro_etiqueta = if cursor == 0 {
+            }=> {ltro_etiqueta = if cursor == 0 {
                     None
                 } else {
-                    self.etiquetas.get(cursor - 1).map(|e| e.id.clone())
-                };
-                let total = self.tareas_en_columna(self.columna_seleccionada).len();
+                    self.etiquetas.get(cural = self.tareas_en_columna(self.columna_seleccionada).len();
                 self.tarea_seleccionada = self.tarea_seleccionada.min(total.saturating_sub(1));
                 self.modo = Modo::Navegacion;
             }
             _ => self.modo = Modo::FiltrarEtiquetas(cursor),
         }
-    }
-
     // ---- Modo: confirmación antes de una acción destructiva ----------------------------------------------------------------------------------------
     fn tecla_confirmacion(&mut self, tecla: KeyEvent, accion: AccionConfirmable) {
         match tecla.code {
@@ -930,11 +885,9 @@ impl App {
                     .map(|t| t.sincronizacion == EstadoGuardado::PendienteCrear);
                 match era_pendiente_crear {
                     Some(true) => {
-                        // Nunca llegó a existir en disco: se puede quitar sin más.
                         self.tareas.retain(|t| t.id != id);
                     }
                     Some(false) => {
-                        // Se marca para borrar del disco en el próximo guardado.
                         if let Some(t) = self.tareas.iter_mut().find(|t| t.id == id) {
                             t.sincronizacion = EstadoGuardado::PendienteEliminar;
                         }
@@ -947,7 +900,6 @@ impl App {
                     self.tarea_seleccionada = total.saturating_sub(1);
                 }
             }
-            // 'n' (no) o Esc cancelan: se vuelve al tablero sin borrar nada.
             KeyCode::Char('n') | KeyCode::Esc => self.modo = Modo::Navegacion,
             _ => {}
         }

@@ -84,8 +84,6 @@ pub fn dibujar(f: &mut Frame, app: &App) {
         }
     }
 
-    // Se pinta el último, por encima de todo lo demás (incluidos los popups),
-    // para que "Sincronizando…" sea siempre visible mientras dura la petición HTTP.
     if app.cargando {
         pintar_estado_cargando(f);
     }
@@ -651,9 +649,6 @@ fn pintar_campo_texto(f: &mut Frame, area: Rect, etiqueta: &str, valor: &str, ac
         valor.to_string()
     };
 
-    // El área interior (sin los bordes) determina cuántos caracteres caben.
-    // Si el texto es más largo, desplazamos hacia la derecha para que el
-    // cursor (el final del texto) siempre quede visible en vez de cortarse.
     let ancho_interior = filas[1].width.saturating_sub(2);
     let longitud = texto.chars().count() as u16;
     let desplazamiento = longitud.saturating_sub(ancho_interior);
@@ -1030,7 +1025,6 @@ fn pintar_popup_filtrar_etiquetas(f: &mut Frame, cursor: usize, app: &App) {
         .margin(1)
         .split(interior);
 
-    // Opción 0: "Todas" (quita el filtro).
     {
         let resaltada = cursor == 0;
         let activa = app.filtro_etiqueta.is_none();
@@ -1238,11 +1232,6 @@ fn pintar_estado_cargando(f: &mut Frame) {
     );
 }
 
-/// Esto es un popup con borde que envuelve el texto y crece verticalmente
-/// según haga falta (hasta un límite razonable en pantallas pequeñas), en
-/// vez de una franja fija de una sola línea — así, si algún día `almacen.rs`
-/// devuelve un error largo (por ejemplo, de E/S con varias líneas), se ve
-/// completo en vez de cortado.
 fn pintar_error_global(f: &mut Frame, mensaje: &str) {
     let area_total = f.area();
     let color_texto_alerta = Color::Rgb(20, 10, 10);
@@ -1251,8 +1240,6 @@ fn pintar_error_global(f: &mut Frame, mensaje: &str) {
     let x = area_total.x + (area_total.width.saturating_sub(ancho)) / 2;
     let ancho_texto = ancho.saturating_sub(4).max(1);
 
-    // Cuántas filas ocupará el mensaje ya envuelto a `ancho_texto`, para
-    // dimensionar el popup en vez de dejarlo fijo en una línea.
     let lineas_envueltas: u16 = mensaje
         .lines()
         .map(|linea| {

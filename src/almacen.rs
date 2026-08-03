@@ -136,7 +136,6 @@ fn tarea_degradada(
     }
 }
 
-/// Lee todas las tareas directamente de `<ruta_proyecto>/tareas/*.md`.
 pub fn listar_tareas(ruta_proyecto: &Path) -> Resultado<Vec<Tarea>> {
     let carpeta = ruta_proyecto.join(CARPETA_TAREAS);
     if !carpeta.exists() {
@@ -190,9 +189,6 @@ fn construir_markdown(
     format!("---\n{yaml}---\n{}\n", descripcion.unwrap_or("").trim())
 }
 
-/// Crea o sobrescribe el .md de una tarea con su contenido actual: sirve
-/// tanto para "crear" como para "actualizar", simplemente se escribe el
-/// archivo tal cual está en memoria.
 pub fn escribir_tarea(
     ruta_proyecto: &Path,
     ruta_relativa: &str,
@@ -252,9 +248,6 @@ pub fn listar_etiquetas(ruta_proyecto: &Path) -> Resultado<Vec<Etiqueta>> {
         .collect())
 }
 
-/// Sobrescribe `etiquetas.yaml` con la lista completa de etiquetas actuales.
-/// Es más simple que ir aplicando altas una a una, y como es un archivo
-/// pequeño no pasa nada por reescribirlo entero cada vez que se guarda.
 pub fn escribir_etiquetas(ruta_proyecto: &Path, etiquetas: &[Etiqueta]) -> Resultado<()> {
     let guardadas: Vec<EtiquetaGuardada> = etiquetas
         .iter()
@@ -273,9 +266,6 @@ pub fn escribir_etiquetas(ruta_proyecto: &Path, etiquetas: &[Etiqueta]) -> Resul
 //  PROYECTOS: preparar una carpeta local para Rustask
 // ============================================================
 
-/// Se asegura de que `ruta` exista y tenga la carpeta `tareas/`. No hace
-/// nada relacionado con git: si el usuario quiere llevar sus tareas a un
-/// repositorio, lo configura él mismo fuera de Rustask.
 pub fn preparar_carpeta_proyecto(ruta: &Path) -> Resultado<()> {
     std::fs::create_dir_all(ruta)?;
     std::fs::create_dir_all(ruta.join(CARPETA_TAREAS))?;
