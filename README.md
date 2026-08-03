@@ -1,9 +1,10 @@
 # Rustask
 
-Gestor de tareas en la terminal (TUI), donde cada tarea es un archivo
-Markdown con metadatos YAML guardado en un repositorio git. No hay
-base de datos ni servidor: el propio repositorio *es* la base de datos,
-y sincronizar con GitHub es tan simple como hacer `git push`.
+Gestor de tareas estilo **kanban**, en la terminal (TUI), donde cada tarea es
+un archivo Markdown con metadatos YAML guardado en una carpeta de tu disco.
+No hay base de datos ni servidor: los propios archivos *son* la base de
+datos. Lo que hagas después con esa carpeta (llevarla a git, a la nube, o
+dejarla tal cual) es cosa tuya — Rustask no lo sabe ni le importa.
 
 ![estado](https://img.shields.io/badge/estado-en%20desarrollo-yellow)
 
@@ -14,7 +15,7 @@ y sincronizar con GitHub es tan simple como hacer `git push`.
 - [Instalación](#instalación)
 - [Primeros pasos](#primeros-pasos)
 - [Atajos de teclado](#atajos-de-teclado)
-- [Sincronización con GitHub](#sincronización-con-github)
+- [¿Y git?](#y-git)
 - [Estructura del proyecto](#estructura-del-proyecto)
 - [Requisitos](#requisitos)
 
@@ -22,21 +23,26 @@ y sincronizar con GitHub es tan simple como hacer `git push`.
 
 Rustask es una aplicación de terminal escrita en Rust para organizar tareas
 en un tablero kanban con tres columnas: **Por hacer**, **En progreso** y
-**Completado**. Está pensada para gente que ya vive en la terminal y en git,
-y que prefiere no depender de un servicio en la nube propietario para algo
-tan simple como una lista de tareas.
+**Completado**. Está pensada para gente que ya vive en la terminal y prefiere
+archivos de texto plano antes que depender de un servicio en la nube
+propietario para algo tan simple como una lista de tareas.
+
+La interfaz se construye con [`ratatui`](https://ratatui.rs) y
+[`crossterm`](https://github.com/crossterm-rs/crossterm). Rustask solo lee y
+escribe archivos en el disco — no habla con ninguna API externa, no necesita
+red, y no depende de ningún otro programa del sistema para funcionar.
 
 ## Cómo se guardan los datos
 
-Cada **proyecto** en Rustask es, literalmente, una carpeta con un
-repositorio git. Dentro de esa carpeta:
+Cada **proyecto** en Rustask es, literalmente, una carpeta normal. Dentro de
+esa carpeta:
 
 ```
 mi-proyecto/
 ├── tareas/
-│   ├── tarea1.md
-│   ├── tarea2.md
-│   └── tarea3.md
+│   ├── revisar-pull-requests.md
+│   ├── escribir-documentacion.md
+│   └── arreglar-bug-login.md
 └── etiquetas.yaml
 ```
 
@@ -45,22 +51,21 @@ Cada tarea es un archivo `.md` con un bloque de metadatos YAML al principio
 
 ```markdown
 ---
-titulo: tarea1
+titulo: Arreglar bug de login
 prioridad: Alta
 estado: En_progreso
 fecha_limite: 2026-08-15
 etiquetas:
-  - Etiqueta_1
-  - Etiqueta_2
+  - backend
+  - urgente
 ---
 El login falla cuando el usuario tiene el correo en mayúsculas.
 Revisar la normalización antes de comparar contra la base de datos.
 ```
 
 Como no hay más que archivos de texto, puedes leer, editar o buscar tus
-tareas con cualquier editor, `grep`, o el propio explorador de archivos de
-GitHub — Rustask es solo una forma cómoda de trabajar con ellos desde la
-terminal.
+tareas con cualquier editor o `grep` — Rustask es solo una forma cómoda de
+trabajar con ellos desde la terminal.
 
 ## Instalación
 
@@ -96,22 +101,20 @@ cargo build --release
    ![Pantalla de selección de proyecto](screenshots/seleccion-proyecto.png)
 
 2. Rellena nombre, descripción (opcional) y **ruta**: una carpeta de tu
-   disco donde vivirá el proyecto. Si esa carpeta no es todavía un
-   repositorio git, Rustask lo inicializa automáticamente (`git init`) y le
-   crea la carpeta `tareas/`.
+   disco donde vivirá el proyecto. Si esa carpeta no existe, Rustask la crea,
+   junto con la subcarpeta `tareas/`.
 3. Con `Enter` entras al tablero. Ya puedes crear tareas con `N`, moverlas
-   entre columnas con `M`, y organizarías con etiquetas.
+   entre columnas con `M`, y organizarlas con etiquetas.
 
    ![Tablero kanban con tareas, etiquetas y estadísticas](screenshots/tablero.png)
 
-4. Cuando quieras guardar tus cambios de verdad (en disco y en tu remoto de
-   GitHub), pulsa `Enter` en el tablero — Rustask te enseña cuántos cambios
-   tienes pendientes y te deja escribir el mensaje de commit antes de
-   subirlo.
+4. Cuando quieras guardar tus cambios de verdad en disco, pulsa `Enter` en
+   el tablero. Rustask te enseña cuántos cambios tienes pendientes y te pide
+   confirmación antes de escribir los archivos.
 
-Mientras no pulses ese `Enter` de sincronizar, todo lo que haces (crear,
-mover, borrar tareas) vive solo en memoria: nada se escribe en disco ni se
-sube a git hasta que confirmas.
+Mientras no pulses ese `Enter` de guardar, todo lo que haces (crear, mover,
+borrar tareas) vive solo en memoria: nada toca el disco hasta que confirmas.
+Esto te da un punto de repaso antes de que cualquier cambio sea permanente.
 
 ## Atajos de teclado
 
@@ -138,9 +141,9 @@ sube a git hasta que confirmas.
 | `F` | Filtrar el tablero por una etiqueta |
 | `R` | Recargar las tareas desde disco |
 | `P` | Volver a la selección de proyecto |
-| `Enter` | Sincronizar cambios pendientes (commit + push) |
+| `Enter` | Guardar los cambios pendientes en disco |
 | `?` | Mostrar ayuda |
-| `Q` | Salir (avisa si hay cambios sin sincronizar) |
+| `Q` | Salir (avisa si hay cambios sin guardar) |
 
 ### Popups de formulario (nueva tarea, nueva etiqueta, nuevo proyecto…)
 
@@ -150,52 +153,49 @@ sube a git hasta que confirmas.
 | `Enter` | Confirmar |
 | `Esc` | Cancelar |
 
-## Sincronización con GitHub
+## ¿Y git?
 
-Rustask usa el `git` que ya tienes instalado en tu sistema,
-exactamente como si lo escribieras tú a mano. Al confirmar el
-popup de sincronización, por detrás se ejecuta el equivalente a:
+Rustask no ejecuta `git` en ningún momento, ni lee ni escribe configuración
+de ningún remoto. Cada proyecto es solo una carpeta con archivos de texto.
+
+Si quieres llevar tus tareas a GitHub (o a cualquier otro sitio), lo haces
+tú, fuera de Rustask, como con cualquier otra carpeta:
 
 ```bash
-git add -A
-git commit -m "tu mensaje"
-git push
+cd mi-proyecto
+git init
+git add .
+git commit -m "tareas iniciales"
+git remote add origin git@github.com:tu-usuario/mi-proyecto.git
+git push -u origin main
 ```
 
-![Popup de sincronización con selector de mensaje de commit y método SSH/HTTPS](screenshots/sincronizar.png)
-
-En ese mismo popup puedes elegir si el `push` se hace por **SSH** o por
-**HTTPS**, sin tener que tocar la configuración del remoto (`git remote`) de
-tu repositorio — Rustask calcula la URL equivalente al vuelo. La elección se
-recuerda por proyecto para la próxima vez.
-
-Para que esto funcione necesitas tener configurado en tu sistema, para el
-método que elijas:
-
-- **SSH**: una clave añadida a tu cuenta de GitHub (`ssh -T git@github.com`
-  debería saludarte por tu nombre).
-- **HTTPS**: un *credential helper* de git configurado, o un token personal
-  de acceso, ya que GitHub no acepta usuario/contraseña normales.
+A partir de ahí, cada vez que quieras respaldar tus cambios, un simple
+`git add . && git commit -m "..." && git push` en esa carpeta basta — Rustask
+ni se entera ni necesita enterarse.
 
 ## Estructura del proyecto
 
 ```
 src/
-├── main.rs        
-├── app.rs        
-├── ui.rs          
-├── models.rs       
-├── config.rs      
-└── git_local.rs    
+├── main.rs      # Punto de entrada: bucle de eventos de la TUI
+├── app.rs       # Estado de la aplicación y manejo de teclas
+├── ui.rs        # Todo el dibujado de pantallas y popups (ratatui)
+├── models.rs    # Tipos de datos: Proyecto, Tarea, Etiqueta...
+├── config.rs    # Registro local de proyectos (qué carpetas conoce Rustask)
+└── almacen.rs   # Lectura/escritura de tareas y etiquetas en disco
 ```
 
 ## Requisitos
 
-- `git` instalado y disponible en el `PATH`
 - Una terminal que soporte los códigos ANSI habituales (cualquier terminal
   moderna vale)
 - Para compilar desde código fuente: un toolchain de Rust reciente (vía
   `rustup`)
+
+No hace falta tener `git` instalado para *usar* Rustask — solo si quieres
+llevar tus tareas a un repositorio por tu cuenta, o si compilas desde código
+fuente (para clonar el repositorio).
 
 ---
 
